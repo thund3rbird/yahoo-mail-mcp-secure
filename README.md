@@ -9,30 +9,53 @@ the original copyright and MIT license are retained.
 
 ## Quick start
 
-Requires Node.js 22 or newer and a Yahoo Mail app password. This project does
-not require a paid connector subscription.
+Requires Node.js 22 or newer and **either** a Yahoo Mail app password **or**
+Yahoo OAuth2 (`XOAUTH2`) for accounts where Yahoo hides or disables app
+passwords. This project does not require a paid connector subscription.
 
 ```bash
 npm ci
 cp .env.example .env
 ```
 
-Edit `.env` and set `YAHOO_EMAIL` and `YAHOO_APP_PASSWORD`. Create the app
-password at [Yahoo Account Security](https://login.yahoo.com/account/security)
-under **External connections > Create app password**. Never use your regular
-Yahoo password, put credentials in chat, or commit `.env`.
+Never use your regular Yahoo password, put credentials in chat, or commit `.env`.
 
-**No app-password option?** Use Yahoo OAuth2 instead (XOAUTH2). Register your
-own app in the [Yahoo Developer Network](https://developer.yahoo.com/apps/)
-with Mail read/write scope and your redirect URI, then set
-`YAHOO_OAUTH_CLIENT_ID` (and `YAHOO_OAUTH_CLIENT_SECRET` if it has one) in
-`.env`, leave `YAHOO_APP_PASSWORD` empty, and run `npm run auth`. It prints a
-PKCE authorization URL; approve it, paste the redirected URL back, and the
-refresh token is saved to `.env` as `YAHOO_OAUTH_REFRESH_TOKEN` (never printed).
-Optional: `YAHOO_OAUTH_REDIRECT_URI` (default `https://127.0.0.1`, or `oob` to
-paste a raw code) and `YAHOO_OAUTH_SCOPE` (default `mail-w`). Access tokens are
-refreshed in memory. If `YAHOO_APP_PASSWORD` is set it takes precedence.
+### Option A: Yahoo App Password
 
+Set `YAHOO_EMAIL` and `YAHOO_APP_PASSWORD` in `.env`. Create the app password at
+[Yahoo Account Security](https://login.yahoo.com/account/security) under
+**External connections > Create app password**.
+
+### Option B: Yahoo OAuth2 (XOAUTH2) — if App Passwords are not available on your account
+
+Yahoo hides **Create app password** on many accounts, for VPN or unrecognized
+sessions, or when Account Key is active
+([Yahoo Help](https://help.yahoo.com/kb/account/setting-up-yahoo-account-sln15241.html)).
+OAuth2 is the alternative.
+
+Note: self-service apps on `developer.yahoo.com` need
+[Yahoo Sender Hub](https://senders.yahooinc.com/developer/documentation/)
+approval for the `mail-r`/`mail-w` scopes. Alternatively use an approved OAuth2
+mail client ID configured for PKCE. No client ID is bundled; supply your own.
+
+```env
+YAHOO_EMAIL=you@yahoo.com
+YAHOO_OAUTH_CLIENT_ID=
+# YAHOO_OAUTH_CLIENT_SECRET=
+YAHOO_OAUTH_REDIRECT_URI=https://127.0.0.1
+YAHOO_OAUTH_SCOPE=mail-w
+```
+
+Leave `YAHOO_APP_PASSWORD` empty (it takes precedence if set), then:
+
+1. Run `npm run auth`.
+2. Open the printed PKCE URL and click **Agree**.
+3. Copy the full `https://127.0.0.1/?code=...&state=...` URL from the browser
+   address bar (*Unable to connect* on `127.0.0.1` is expected) and paste it
+   into the prompt. `YAHOO_OAUTH_REFRESH_TOKEN` is saved privately to `.env`
+   (never printed). Use `YAHOO_OAUTH_REDIRECT_URI=oob` to paste a raw code.
+
+Access tokens are refreshed in memory.
 Start locally:
 
 ```bash
@@ -49,10 +72,10 @@ provide these arguments (replace the paths with absolute paths):
 /absolute/path/to/yahoo-mail-mcp-secure/server.js
 ```
 
-Alternatively, in the Copilot CLI:
+Alternatively, in the Copilot CLI (`server.js` loads `.env` from its own package directory, so no secrets go in the MCP config):
 
 ```bash
-copilot mcp add yahoo-mail -- node --env-file=/absolute/path/to/yahoo-mail-mcp-secure/.env /absolute/path/to/yahoo-mail-mcp-secure/server.js
+copilot mcp add --timeout 60000 yahoo-mail -- node /absolute/path/to/yahoo-mail-mcp-secure/server.js
 ```
 
 The MCP process is launched by your client. The Yahoo connection is made only
