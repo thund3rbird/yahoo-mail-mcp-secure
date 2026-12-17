@@ -99,7 +99,7 @@ function safeError(error, env) {
     let message = error instanceof Error ? error.message : String(error);
     if (env.YAHOO_APP_PASSWORD) message = message.split(env.YAHOO_APP_PASSWORD).join('[redacted]');
     if (env.OAUTH_CLIENT_SECRET) message = message.split(env.OAUTH_CLIENT_SECRET).join('[redacted]');
-    if (env.OAUTH_CONSENT_SECRET) message = message.split(env.OAUTH_CONSENT_SECRET).join('[redacted]');
+    for (const key of ['OAUTH_CONSENT_SECRET', 'YAHOO_OAUTH_REFRESH_TOKEN', 'YAHOO_OAUTH_CLIENT_SECRET']) if (env[key]) message = message.split(env[key]).join('[redacted]');
     return message;
 }
 

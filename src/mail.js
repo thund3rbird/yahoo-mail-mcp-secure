@@ -4,6 +4,7 @@ import path from 'node:path';
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import nodemailer from 'nodemailer';
+import { YahooTokens } from './yahoo-oauth.js';
 
 const UID_OPTIONS = { uid: true };
 const SUMMARY_QUERY = { uid: true, envelope: true, flags: true, size: true, bodyStructure: true };
@@ -178,27 +179,40 @@ function inside(directory, file) {
 }
 
 export class YahooMail {
-    constructor({ env = process.env, clientFactory = options => new ImapFlow(options), transportFactory = options => nodemailer.createTransport(options), parser = source => simpleParser(source, { skipImageLinks: true }) } = {}) {
+    constructor({ env = process.env, clientFactory = options => new ImapFlow(options), transportFactory = options => nodemailer.createTransport(options), parser = source => simpleParser(source, { skipImageLinks: true }), fetchImpl = globalThis.fetch } = {}) {
         this.env = env;
         this.clientFactory = clientFactory;
         this.transportFactory = transportFactory;
         this.parser = parser;
+        this.fetchImpl = fetchImpl;
+        this.tokens = null;
+    }
+
+    oauth() {
+        return !this.env.YAHOO_APP_PASSWORD && Boolean(this.env.YAHOO_OAUTH_CLIENT_ID && this.env.YAHOO_OAUTH_REFRESH_TOKEN);
     }
 
     credentials() {
-        if (!this.env.YAHOO_EMAIL || !this.env.YAHOO_APP_PASSWORD) {
-            throw new Error('YAHOO_EMAIL and YAHOO_APP_PASSWORD must be set in the local environment');
+        if (!this.env.YAHOO_EMAIL || (!this.env.YAHOO_APP_PASSWORD && !this.oauth())) {
+            throw new Error('YAHOO_EMAIL and either YAHOO_APP_PASSWORD or YAHOO_OAUTH_CLIENT_ID and YAHOO_OAUTH_REFRESH_TOKEN must be set in the local environment');
         }
+    }
+
+    async accessToken() {
+        if (!this.oauth()) return null;
+        this.tokens ??= new YahooTokens(this.env, this.fetchImpl);
+        return this.tokens.get();
     }
 
     async withClient(operation) {
         this.credentials();
+        const accessToken = await this.accessToken();
         const client = this.clientFactory({
             host: yahooHost(this.env.YAHOO_IMAP_HOST, 'imap.mail.yahoo.com', 'YAHOO_IMAP_HOST'),
             port: portValue(this.env.YAHOO_IMAP_PORT, 993, 'YAHOO_IMAP_PORT'),
             secure: true,
             uidOnly: 'auto',
-            auth: { user: this.env.YAHOO_EMAIL, pass: this.env.YAHOO_APP_PASSWORD },
+            auth: accessToken ? { user: this.env.YAHOO_EMAIL, accessToken } : { user: this.env.YAHOO_EMAIL, pass: this.env.YAHOO_APP_PASSWORD },
             logger: false,
             emitLogs: false,
             maxLiteralSize: MAX_MESSAGE_BYTES + 1,
@@ -518,9 +532,11 @@ export class YahooMail {
         this.credentials();
         const data = await this.compose(options);
         const port = portValue(this.env.YAHOO_SMTP_PORT, 465, 'YAHOO_SMTP_PORT');
+        const accessToken = await this.accessToken();
         const transport = this.transportFactory({
             host: yahooHost(this.env.YAHOO_SMTP_HOST, 'smtp.mail.yahoo.com', 'YAHOO_SMTP_HOST'), port, secure: port === 465,
-            requireTLS: true, auth: { user: this.env.YAHOO_EMAIL, pass: this.env.YAHOO_APP_PASSWORD },
+            requireTLS: true,
+            auth: accessToken ? { type: 'OAuth2', user: this.env.YAHOO_EMAIL, accessToken } : { user: this.env.YAHOO_EMAIL, pass: this.env.YAHOO_APP_PASSWORD },
             tls: { rejectUnauthorized: true, minVersion: 'TLSv1.2' }
         });
         const result = await transport.sendMail(data);

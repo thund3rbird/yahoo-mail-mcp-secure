@@ -22,6 +22,17 @@ password at [Yahoo Account Security](https://login.yahoo.com/account/security)
 under **External connections > Create app password**. Never use your regular
 Yahoo password, put credentials in chat, or commit `.env`.
 
+**No app-password option?** Use Yahoo OAuth2 instead (XOAUTH2). Register your
+own app in the [Yahoo Developer Network](https://developer.yahoo.com/apps/)
+with Mail read/write scope and your redirect URI, then set
+`YAHOO_OAUTH_CLIENT_ID` (and `YAHOO_OAUTH_CLIENT_SECRET` if it has one) in
+`.env`, leave `YAHOO_APP_PASSWORD` empty, and run `npm run auth`. It prints a
+PKCE authorization URL; approve it, paste the redirected URL back, and the
+refresh token is saved to `.env` as `YAHOO_OAUTH_REFRESH_TOKEN` (never printed).
+Optional: `YAHOO_OAUTH_REDIRECT_URI` (default `https://127.0.0.1`, or `oob` to
+paste a raw code) and `YAHOO_OAUTH_SCOPE` (default `mail-w`). Access tokens are
+refreshed in memory. If `YAHOO_APP_PASSWORD` is set it takes precedence.
+
 Start locally:
 
 ```bash

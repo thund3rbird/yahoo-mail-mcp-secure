@@ -1,14 +1,41 @@
 #!/usr/bin/env node
 import { existsSync, realpathSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
+import { createInterface } from 'node:readline/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { YahooMail } from './src/mail.js';
+import { buildYahooAuthRequest, exchangeYahooAuthCode } from './src/yahoo-oauth.js';
 import { createMcpServer } from './src/tools.js';
 import { createApp } from './src/app.js';
+
+export async function saveRefreshToken(envFile, token) {
+    const line = `YAHOO_OAUTH_REFRESH_TOKEN=${token}`;
+    let text = existsSync(envFile) ? await readFile(envFile, 'utf8') : '';
+    text = /^YAHOO_OAUTH_REFRESH_TOKEN=.*$/m.test(text) ? text.replace(/^YAHOO_OAUTH_REFRESH_TOKEN=.*$/m, () => line) : `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`;
+    await writeFile(envFile, text, { mode: 0o600 });
+}
+
+async function authenticate(envFile) {
+    const request = buildYahooAuthRequest(process.env);
+    console.error(`Open this URL, approve access, then paste the full redirected URL (or the code):\n\n${request.url}\n`);
+    const rl = createInterface({ input: process.stdin, output: process.stderr });
+    let answer;
+    try {
+        answer = await rl.question('Redirected URL or code: ');
+    } finally {
+        rl.close();
+    }
+    const { refreshToken } = await exchangeYahooAuthCode(answer, request, process.env);
+    await saveRefreshToken(envFile, refreshToken);
+    console.error(`Saved YAHOO_OAUTH_REFRESH_TOKEN to ${envFile}`);
+    return { close() {} };
+}
 
 export async function main() {
     const envFile = fileURLToPath(new URL('.env', import.meta.url));
     if (existsSync(envFile)) process.loadEnvFile(envFile);
+    if (process.argv.includes('--auth')) return authenticate(envFile);
     const mail = new YahooMail();
     const mode = process.argv.includes('--sse') ? 'sse' : process.env.TRANSPORT_MODE || 'stdio';
     if (mode === 'stdio') {

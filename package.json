@@ -9,7 +9,8 @@
     "start:stdio": "node server.js",
     "start:sse": "node server.js --sse",
     "test": "node --test",
-    "check": "node --check server.js && node --check src/mail.js && node --check src/tools.js && node --check src/oauth.js && node --check src/app.js",
+    "auth": "node server.js --auth",
+    "check": "node --check server.js && node --check src/mail.js && node --check src/tools.js && node --check src/oauth.js && node --check src/app.js && node --check src/yahoo-oauth.js",
     "audit": "npm audit --omit=dev"
   },
   "keywords": ["mcp", "yahoo", "mail", "imap", "smtp"],

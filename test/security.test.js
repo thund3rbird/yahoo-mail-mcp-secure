@@ -9,6 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createApp } from '../src/app.js';
 import { OAuth, OAuthBusyError, remoteConfig } from '../src/oauth.js';
 import { availableTools, createMcpServer, result, UNTRUSTED_NOTICE } from '../src/tools.js';
@@ -271,4 +272,18 @@ test('server.js validates PORT before starting and never reads .env from the wor
     } finally {
         await rm(dir, { recursive: true, force: true });
     }
+});
+
+test('tool errors redact every configured secret including Yahoo OAuth values', async () => {
+    const secrets = { YAHOO_APP_PASSWORD: 'pw-secret', OAUTH_CLIENT_SECRET: 'client-secret-value', OAUTH_CONSENT_SECRET: 'consent-secret-value', YAHOO_OAUTH_REFRESH_TOKEN: 'refresh-secret-value', YAHOO_OAUTH_CLIENT_SECRET: 'yahoo-client-secret-value' };
+    const mail = { listEmails: async () => { throw new Error(Object.values(secrets).join(' | ')); } };
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await createMcpServer(mail, secrets).connect(serverSide);
+    const client = new Client({ name: 'test', version: '1' });
+    await client.connect(clientSide);
+    const response = await client.callTool({ name: 'list_emails', arguments: {} });
+    await client.close();
+    const text = JSON.stringify(response);
+    for (const value of Object.values(secrets)) assert.ok(!text.includes(value), value);
+    assert.match(text, /\[redacted\]/);
 });

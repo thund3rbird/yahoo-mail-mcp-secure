@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import test from 'node:test';
 import { YahooMail, hasAttachments, pageUIDs, searchCriteria } from '../src/mail.js';
+import { buildYahooAuthRequest, exchangeYahooAuthCode } from '../src/yahoo-oauth.js';
 
 const env = { YAHOO_EMAIL: 'owner@example.test', YAHOO_APP_PASSWORD: 'test-password' };
 const mime = (subject, text = 'body') => Buffer.from(`From: sender@example.test\r\nTo: owner@example.test\r\nSubject: ${subject}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${text}`);
@@ -214,4 +216,68 @@ test('SMTP sends with TLS and reports accepted and rejected recipients', async (
     assert.equal(options.requireTLS, true);
     assert.equal(options.tls.rejectUnauthorized, true);
     await assert.rejects(mail.sendEmail({ subject: 'hello', body: 'body' }), /recipient/);
+});
+
+const oauthEnv = { YAHOO_EMAIL: 'owner@example.test', YAHOO_OAUTH_CLIENT_ID: 'test-client', YAHOO_OAUTH_REFRESH_TOKEN: 'refresh-1' };
+const tokenFetch = (calls, replies) => async (url, init) => {
+    calls.push({ url, body: new URLSearchParams(init.body) });
+    const reply = replies[Math.min(calls.length - 1, replies.length - 1)];
+    return { ok: reply.status === undefined, status: reply.status || 200, json: async () => reply };
+};
+
+test('OAuth2 uses XOAUTH2 auth for IMAP and SMTP with cached, single-flight, rotating tokens', async () => {
+    const calls = [];
+    const fetchImpl = tokenFetch(calls, [{ access_token: 'access-1', refresh_token: 'refresh-2', expires_in: 3600 }, { access_token: 'access-2', expires_in: 3600 }]);
+    const seen = [];
+    const mail = new YahooMail({ env: { ...oauthEnv, YAHOO_OAUTH_CLIENT_SECRET: 'cs' }, fetchImpl, clientFactory: options => { seen.push(options.auth); return fakeClient(); }, transportFactory: options => ({ sendMail: async () => { seen.push(options.auth); return { accepted: ['a@example.test'] }; } }) });
+    await Promise.all([mail.listFolders(), mail.listFolders()]);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://api.login.yahoo.com/oauth2/get_token');
+    assert.equal(calls[0].body.get('grant_type'), 'refresh_token');
+    assert.equal(calls[0].body.get('refresh_token'), 'refresh-1');
+    assert.equal(calls[0].body.get('client_secret'), 'cs');
+    assert.deepEqual(seen[0], { user: 'owner@example.test', accessToken: 'access-1' });
+    await mail.sendEmail({ to: 'a@example.test', subject: 's', body: 'b' });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(seen.at(-1), { type: 'OAuth2', user: 'owner@example.test', accessToken: 'access-1' });
+    mail.tokens.cached.expires = 0;
+    await mail.listFolders();
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].body.get('refresh_token'), 'refresh-2');
+    assert.deepEqual(seen.at(-1), { user: 'owner@example.test', accessToken: 'access-2' });
+});
+
+test('OAuth2 refresh failures are sanitized and credentials are validated', async () => {
+    const failing = new YahooMail({ env: oauthEnv, fetchImpl: tokenFetch([], [{ status: 400, error: 'invalid_grant' }]), clientFactory: () => fakeClient() });
+    await assert.rejects(failing.listFolders(), /token request failed: invalid_grant$/);
+    await assert.rejects(new YahooMail({ env: { YAHOO_EMAIL: 'a@example.test', YAHOO_OAUTH_CLIENT_ID: 'x' }, clientFactory: () => fakeClient() }).listFolders(), /YAHOO_OAUTH_REFRESH_TOKEN/);
+    const bad = new YahooMail({ env: oauthEnv, fetchImpl: tokenFetch([], [{ access_token: 'a\r\nb' }]), clientFactory: () => fakeClient() });
+    await assert.rejects(bad.listFolders(), /token request failed/);
+});
+
+test('Yahoo PKCE login builds an S256 request, verifies state, and exchanges the code', async () => {
+    const cfg = { YAHOO_OAUTH_CLIENT_ID: 'test-client' };
+    assert.throws(() => buildYahooAuthRequest({}), /YAHOO_OAUTH_CLIENT_ID/);
+    const request = buildYahooAuthRequest(cfg);
+    const url = new URL(request.url);
+    assert.equal(url.origin + url.pathname, 'https://api.login.yahoo.com/oauth2/request_auth');
+    assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+    assert.equal(url.searchParams.get('code_challenge'), createHash('sha256').update(request.verifier).digest('base64url'));
+    assert.equal(url.searchParams.get('redirect_uri'), 'https://127.0.0.1');
+    assert.equal(url.searchParams.get('scope'), 'mail-w');
+    assert.equal(url.searchParams.get('state'), request.state);
+    assert.equal(Buffer.from(request.verifier, 'base64url').length, 48);
+    const calls = [];
+    const fetchImpl = tokenFetch(calls, [{ access_token: 'a', refresh_token: 'r', expires_in: 100 }]);
+    await assert.rejects(exchangeYahooAuthCode('https://127.0.0.1/?code=c&state=wrong', request, cfg, fetchImpl), /state mismatch/);
+    await assert.rejects(exchangeYahooAuthCode(`https://127.0.0.1/?error=access_denied&state=${request.state}`, request, cfg, fetchImpl), /access_denied/);
+    await assert.rejects(exchangeYahooAuthCode('rawcode', request, cfg, fetchImpl), /redirected URL/);
+    assert.equal(calls.length, 0);
+    const done = await exchangeYahooAuthCode(`https://127.0.0.1/?code=c&state=${request.state}`, request, cfg, fetchImpl);
+    assert.deepEqual(done, { refreshToken: 'r', accessToken: 'a', expiresIn: 100 });
+    assert.equal(calls[0].body.get('grant_type'), 'authorization_code');
+    assert.equal(calls[0].body.get('code_verifier'), request.verifier);
+    assert.equal(calls[0].body.has('client_secret'), false);
+    const oob = { ...cfg, YAHOO_OAUTH_REDIRECT_URI: 'oob' };
+    assert.equal((await exchangeYahooAuthCode('rawcode', buildYahooAuthRequest(oob), oob, fetchImpl)).refreshToken, 'r');
 });
