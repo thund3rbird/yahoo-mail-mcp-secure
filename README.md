@@ -1,4 +1,4 @@
-# Yahoo Mail MCP Secure
+# yahoo-mail-mcp-secure
 
 A local-first, MIT-licensed Yahoo Mail connector for GitHub Copilot and other
 MCP clients. It preserves the upstream UID-based mail tools and adds working
