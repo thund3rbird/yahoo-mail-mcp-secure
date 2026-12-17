@@ -248,7 +248,7 @@ export function createApp({ mail, env = process.env, now = () => Date.now(), oau
     app.post('/mcp/message', authenticate, async (req, res) => {
         const id = req.query.sessionId || req.headers['x-session-id'];
         const record = typeof id === 'string' ? sessions.get(id) : null;
-        if (!record) return error(res, 404, 'invalid_session', 'MCP session was not found');
+        if (!record || !(record.transport instanceof SSEServerTransport)) return error(res, 404, 'invalid_session', 'MCP session was not found');
         if (record.token !== req.auth.token || record.expires <= now()) return error(res, 401, 'invalid_token', 'This MCP session belongs to another or expired token');
         try {
             await record.transport.handlePostMessage(req, res);

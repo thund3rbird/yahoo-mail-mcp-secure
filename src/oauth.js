@@ -95,11 +95,11 @@ function redirectAllowed(redirects, value) {
     if (redirects.has(value)) return true;
     try {
         const url = new URL(value);
-        if (url.protocol !== 'http:' || !LOOPBACK.includes(url.hostname) || url.hash || url.username || url.password) return false;
+        if (!safeUrl(value) || url.protocol !== 'http:' || !LOOPBACK.includes(url.hostname) || url.hash || url.username || url.password) return false;
         // RFC 8252 section 7.3: loopback clients may use any ephemeral port.
         return [...redirects].some(item => {
             const configured = new URL(item);
-            return configured.protocol === 'http:' && configured.hostname === url.hostname && configured.pathname === url.pathname;
+            return configured.protocol === 'http:' && configured.hostname === url.hostname && configured.pathname === url.pathname && configured.search === url.search;
         });
     } catch {
         return false;

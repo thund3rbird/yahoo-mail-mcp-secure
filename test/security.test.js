@@ -206,6 +206,8 @@ test('loopback redirect URIs accept ephemeral ports, and metadata routes are con
     assert.equal((await fetch(`${base}/oauth/authorize?${params}`)).status, 401);
     params.set('redirect_uri', 'http://127.0.0.1:53124/other');
     assert.equal((await fetch(`${base}/oauth/authorize?${params}`)).status, 400);
+    params.set('redirect_uri', 'http://127.0.0.1:53124/callback?extra=1');
+    assert.equal((await fetch(`${base}/oauth/authorize?${params}`)).status, 400);
     params.set('redirect_uri', 'http://localhost:53124/callback');
     assert.equal((await fetch(`${base}/oauth/authorize?${params}`)).status, 400);
     assert.equal((await fetch(`${base}/.well-known/openid-configuration`)).status, 404);
@@ -244,6 +246,7 @@ test('Streamable HTTP /mcp is bound to the bearer token and legacy SSE keeps wor
     assert.equal((await fetch(`${base}/mcp`, { method: 'POST', headers: headers(first), body: JSON.stringify(list) })).status, 400);
     const listed = await fetch(`${base}/mcp`, { method: 'POST', headers: { ...headers(first), 'mcp-session-id': id, 'mcp-protocol-version': '2025-03-26' }, body: JSON.stringify(list) });
     assert.match(await listed.text(), /list_emails/);
+    assert.equal((await fetch(`${base}/mcp/message?sessionId=${id}`, { method: 'POST', headers: headers(first), body: JSON.stringify(list) })).status, 404);
     assert.equal((await fetch(`${base}/mcp`, { method: 'DELETE', headers: { ...auth(first), 'mcp-session-id': id } })).status, 200);
     assert.equal(state.sessions.size, 0);
 });
