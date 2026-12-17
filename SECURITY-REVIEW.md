@@ -6,6 +6,11 @@ Reviewed upstream: `jtokib/yahoo-mail-mcp-server`, branch `main`, commit
 [`40a021dfbd7c231492b48f4a67975745d1f33bdf`](https://github.com/jtokib/yahoo-mail-mcp-server/commit/40a021dfbd7c231492b48f4a67975745d1f33bdf).
 The project identifies itself as version `3.0.0`.
 
+This is the historical review of upstream. The separate `yahoo-mail-mcp-secure`
+implementation addresses findings 1-4 and mitigates finding 5 as described
+below. It is not a statement that this repository still contains the upstream
+vulnerabilities.
+
 This was a static review of public source and dependency metadata. The project
 was not installed or run, no Yahoo account was connected, and no deployed
 instance was tested. The dependency review was not an exhaustive transitive
@@ -119,3 +124,19 @@ the server locally; do not enable deletion or other modification tools.
 - Local stdio removes exposure to findings 1-4; it does not remove finding 5
   or the risk of granting the connector modification tools. Do not deploy the
   remote mode as currently implemented.
+
+## Fixes in this repository
+
+- Remote mode refuses to start without strong OAuth credentials; it never
+  falls open if configuration is absent.
+- Every SSE session has its own MCP server and is bound to its bearer token.
+  Unknown sessions never fall back to another client's transport.
+- OAuth uses cryptographically random tokens, stores expiry, enforces expiry,
+  requires S256 PKCE, and binds authorization codes to exact redirect URLs.
+- Redirects are explicitly allowlisted; owner consent is required for
+  authorization-code flow. Client-credentials flow requires the static secret.
+- Email data is explicitly marked untrusted; write and send tools are disabled
+  by default. The MCP client must still treat untrusted email safely.
+- The MCP SDK is pinned to a patched version, the legacy IMAP package is
+  replaced, and npm audit reports zero known vulnerabilities at implementation
+  time.
