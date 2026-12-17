@@ -12,6 +12,21 @@ const MESSAGE_QUERY = { uid: true, flags: true, size: true, source: { maxLength:
 const MAX_MESSAGE_BYTES = 50 * 1024 * 1024;
 const MAX_BATCH_BYTES = 100 * 1024 * 1024;
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/;
+const YAHOO_HOST = /^(?:[a-z0-9-]+\.)+mail\.yahoo\.com$/;
+
+function yahooHost(value, fallback, label) {
+    const host = String(value ?? fallback).trim().toLowerCase();
+    if (!YAHOO_HOST.test(host)) throw new Error(`${label} must be an official Yahoo Mail host (*.mail.yahoo.com)`);
+    return host;
+}
+
+function portValue(value, fallback, label) {
+    const text = String(value ?? fallback).trim();
+    const number = /^\d+$/.test(text) ? Number(text) : NaN;
+    if (!Number.isInteger(number) || number < 1 || number > 65535) throw new Error(`${label} must be an integer between 1 and 65535`);
+    return number;
+}
 
 export function validateUIDs(value) {
     const uids = Array.isArray(value) ? value : [value];
@@ -40,7 +55,7 @@ function folderName(folder = 'INBOX') {
 
 function dateValue(value, label) {
     if (value === undefined || value === null || value === '') return undefined;
-    if (typeof value !== 'string' || !value.trim()) throw new Error(`${label} must be an ISO 8601 date`);
+    if (typeof value !== 'string' || !ISO_DATE.test(value)) throw new Error(`${label} must be an ISO 8601 date`);
     const date = new Date(value);
     if (!Number.isFinite(date.getTime())) throw new Error(`${label} must be an ISO 8601 date`);
     if (/^\d{4}-\d{2}-\d{2}$/.test(value) && date.toISOString().slice(0, 10) !== value) {
@@ -104,6 +119,9 @@ export function hasAttachments(structure) {
     const disposition = typeof structure.disposition === 'string' ? structure.disposition : structure.disposition?.type;
     if (disposition?.toLowerCase() === 'attachment') return true;
     if (disposition?.toLowerCase() === 'inline' && (structure.dispositionParameters?.filename || structure.dispositionParameters?.name || structure.parameters?.filename)) return true;
+    if (structure.parameters?.name) return true;
+    const type = String(structure.type || '').toLowerCase();
+    if (!disposition && !structure.childNodes?.length && !type.startsWith('multipart/') && type.startsWith('application/')) return true;
     return hasAttachments(structure.childNodes);
 }
 
@@ -160,7 +178,7 @@ function inside(directory, file) {
 }
 
 export class YahooMail {
-    constructor({ env = process.env, clientFactory = options => new ImapFlow(options), transportFactory = options => nodemailer.createTransport(options), parser = simpleParser } = {}) {
+    constructor({ env = process.env, clientFactory = options => new ImapFlow(options), transportFactory = options => nodemailer.createTransport(options), parser = source => simpleParser(source, { skipImageLinks: true }) } = {}) {
         this.env = env;
         this.clientFactory = clientFactory;
         this.transportFactory = transportFactory;
@@ -176,8 +194,8 @@ export class YahooMail {
     async withClient(operation) {
         this.credentials();
         const client = this.clientFactory({
-            host: this.env.YAHOO_IMAP_HOST || 'imap.mail.yahoo.com',
-            port: Number(this.env.YAHOO_IMAP_PORT || 993),
+            host: yahooHost(this.env.YAHOO_IMAP_HOST, 'imap.mail.yahoo.com', 'YAHOO_IMAP_HOST'),
+            port: portValue(this.env.YAHOO_IMAP_PORT, 993, 'YAHOO_IMAP_PORT'),
             secure: true,
             uidOnly: 'auto',
             auth: { user: this.env.YAHOO_EMAIL, pass: this.env.YAHOO_APP_PASSWORD },
@@ -187,6 +205,8 @@ export class YahooMail {
             maxResponseSize: MAX_MESSAGE_BYTES + 1024 * 1024,
             tls: { rejectUnauthorized: true, minVersion: 'TLSv1.2' }
         });
+        // Late socket/TLS errors must reject the active operation instead of crashing Node.
+        client.on?.('error', () => {});
         try {
             await client.connect();
             return await operation(client);
@@ -252,11 +272,16 @@ export class YahooMail {
         }
     }
 
+    async search(client, criteria) {
+        const result = await client.search(criteria, UID_OPTIONS);
+        if (result === false) throw new Error('Yahoo refused the IMAP SEARCH request');
+        return Array.isArray(result) ? result : [];
+    }
+
     async listEmails({ count = 10, offset = 0, folder = 'INBOX' } = {}) {
         ({ count, offset } = validatePage(count, offset));
         return this.withMailbox(folder, true, async client => {
-            const result = await client.search({ all: true }, UID_OPTIONS);
-            const page = pageUIDs(Array.isArray(result) ? result : [], count, offset);
+            const page = pageUIDs(await this.search(client, { all: true }), count, offset);
             return { emails: await this.summaries(client, page.uids, folder), totalCount: page.total, offset, limit: count, hasMore: page.hasMore, folder };
         });
     }
@@ -265,8 +290,7 @@ export class YahooMail {
         ({ count, offset } = validatePage(count, offset));
         const criteria = searchCriteria({ query, ...options });
         return this.withMailbox(folder, true, async client => {
-            const result = await client.search(criteria, UID_OPTIONS);
-            const page = pageUIDs(Array.isArray(result) ? result : [], count, offset);
+            const page = pageUIDs(await this.search(client, criteria), count, offset);
             return {
                 emails: await this.summaries(client, page.uids, folder),
                 totalMatches: page.total, returned: page.uids.length, offset, limit: count, hasMore: page.hasMore,
@@ -292,7 +316,7 @@ export class YahooMail {
                         from: parsed.from?.text || 'Unknown', to: parsed.to?.text || 'Unknown',
                         cc: parsed.cc?.text || null, subject: parsed.subject || 'No Subject',
                         date: parsed.date || null, size: message.size, flags: flags(message.flags),
-                        hasAttachments: Boolean(parsed.attachments?.length), content: parsed.text || parsed.html || 'No content available'
+                        hasAttachments: Boolean(parsed.attachments?.length), content: parsed.text?.trim() ? parsed.text : (parsed.html || 'No content available')
                     });
                 } catch (error) {
                     errors.push({ uid: message.uid, error: error.message });
@@ -330,6 +354,7 @@ export class YahooMail {
         if (operation === 'move' && !target) throw new Error('folderName is required');
         return this.withMailbox(folder, false, async client => {
             const destination = operation === 'move' ? folderName(target) : operation === 'delete' ? await this.destination(client, 'trash') : operation === 'archive' ? await this.destination(client, 'archive') : null;
+            if (destination && destination === folderName(folder)) throw new Error('Emails are already in the destination folder');
             const successful = [];
             const failed = [];
             for (const uid of requested) {
@@ -350,7 +375,7 @@ export class YahooMail {
                     failed.push({ uid, error: error.message });
                 }
             }
-            if (!successful.length && failed.length) throw new Error(`Failed to modify UID ${failed[0].uid}: ${failed[0].error}`);
+            if (!successful.length && failed.length) throw new Error(failures(failed));
             return { operation, successfulUIDs: successful, failedUIDs: failed, destination };
         });
     }
@@ -412,15 +437,17 @@ export class YahooMail {
                 if (selection && !selection.has(attachment.id)) continue;
                 if (attachment.content.length > MAX_ATTACHMENT_BYTES) throw new Error(`Attachment ${attachment.id} exceeds 25 MiB`);
                 const filename = safeFilename(attachment.filename);
+                const extension = path.extname(filename);
+                const stem = filename.slice(0, filename.length - extension.length);
                 let target = path.join(root, filename);
-                try {
-                    await writeFile(target, attachment.content, { flag: 'wx', mode: 0o600 });
-                } catch (error) {
-                    if (error.code !== 'EEXIST') throw error;
-                    const extension = path.extname(filename);
-                    const stem = filename.slice(0, filename.length - extension.length);
-                    target = path.join(root, `${stem}-${attachment.id}${extension}`);
-                    await writeFile(target, attachment.content, { flag: 'wx', mode: 0o600 });
+                for (let attempt = 0; ; attempt++) {
+                    try {
+                        await writeFile(target, attachment.content, { flag: 'wx', mode: 0o600 });
+                        break;
+                    } catch (error) {
+                        if (error.code !== 'EEXIST') throw error;
+                        target = path.join(root, `${stem}-${attachment.id}${attempt ? `-${attempt}` : ''}${extension}`);
+                    }
                 }
                 files.push({ uid: message.uid, attachmentId: attachment.id, path: target, size: attachment.content.length });
             }
@@ -431,13 +458,14 @@ export class YahooMail {
     async attachmentFiles(attachments = []) {
         if (!Array.isArray(attachments) || attachments.length > 10) throw new Error('attachments must contain at most 10 file paths');
         if (!attachments.length) return [];
-        const root = await realpath(await this.attachmentDirectory());
+        const directory = await this.attachmentDirectory();
+        const root = await realpath(directory);
         const results = [];
         let total = 0;
         for (const input of attachments) {
             if (typeof input !== 'string' || !input.trim()) throw new Error('attachment paths must be strings');
-            const resolved = path.resolve(input);
-            if (!inside(root, resolved)) throw new Error('attachment paths must be inside YAHOO_ATTACHMENT_DIR');
+            const resolved = path.resolve(directory, input);
+            if (!inside(directory, resolved) && !inside(root, resolved)) throw new Error('attachment paths must be inside YAHOO_ATTACHMENT_DIR');
             const real = await realpath(resolved);
             if (!inside(root, real)) throw new Error('attachment paths must not escape YAHOO_ATTACHMENT_DIR through symlinks');
             const details = await stat(real);
@@ -449,15 +477,20 @@ export class YahooMail {
         return results;
     }
 
-    async compose({ to, cc, bcc, subject = '', body = '', attachments = [] } = {}, draft = false) {
+    async compose({ to, cc, bcc, subject, body, attachments = [] } = {}, draft = false) {
         const recipients = value => typeof value === 'string' ? [value] : value;
         for (const [key, value] of Object.entries({ to, cc, bcc })) {
-            if (value !== undefined && (!['string', 'object'].includes(typeof value) || value === null || (Array.isArray(value) && value.some(item => typeof item !== 'string')))) {
+            if (value === undefined) continue;
+            const items = typeof value === 'string' ? [value] : value;
+            if (!Array.isArray(items) || items.some(item => typeof item !== 'string')) {
                 throw new Error(`${key} must be a string or an array of strings`);
             }
-            if (typeof value === 'string' && /[\r\n]/.test(value)) throw new Error(`${key} must not contain newlines`);
-            if (Array.isArray(value) && value.some(item => /[\r\n]/.test(item))) throw new Error(`${key} must not contain newlines`);
+            if (items.some(item => !item.trim())) throw new Error(`${key} must not contain empty recipients`);
+            if (items.some(item => /[\r\n]/.test(item))) throw new Error(`${key} must not contain newlines`);
         }
+        if (!draft && (typeof subject !== 'string' || typeof body !== 'string')) throw new Error('subject and body must be strings');
+        subject ??= '';
+        body ??= '';
         if (typeof subject !== 'string' || /[\r\n]/.test(subject)) throw new Error('subject must be a single-line string');
         if (typeof body !== 'string') throw new Error('body must be a string');
         if (!draft && ![to, cc, bcc].some(value => value && (!Array.isArray(value) || value.length))) throw new Error('at least one recipient is required');
@@ -484,9 +517,9 @@ export class YahooMail {
     async sendEmail(options = {}) {
         this.credentials();
         const data = await this.compose(options);
-        const port = Number(this.env.YAHOO_SMTP_PORT || 465);
+        const port = portValue(this.env.YAHOO_SMTP_PORT, 465, 'YAHOO_SMTP_PORT');
         const transport = this.transportFactory({
-            host: this.env.YAHOO_SMTP_HOST || 'smtp.mail.yahoo.com', port, secure: port === 465,
+            host: yahooHost(this.env.YAHOO_SMTP_HOST, 'smtp.mail.yahoo.com', 'YAHOO_SMTP_HOST'), port, secure: port === 465,
             requireTLS: true, auth: { user: this.env.YAHOO_EMAIL, pass: this.env.YAHOO_APP_PASSWORD },
             tls: { rejectUnauthorized: true, minVersion: 'TLSv1.2' }
         });

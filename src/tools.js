@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
@@ -45,10 +46,10 @@ const writeTools = [
     tool('unflag_emails', 'Remove flags from email UIDs.', uids, (mail, args) => mail.modify({ ...args, operation: 'unflag' }), write),
     tool('delete_emails', 'Move email UIDs to Yahoo Trash. Does not permanently delete them.', uids,
         (mail, args) => mail.modify({ ...args, operation: 'delete' }), deleteHint),
-    tool('archive_emails', 'Move email UIDs to Yahoo Archive.', uids, (mail, args) => mail.modify({ ...args, operation: 'archive' }), write),
+    tool('archive_emails', 'Move email UIDs to Yahoo Archive.', uids, (mail, args) => mail.modify({ ...args, operation: 'archive' }), deleteHint),
     tool('move_emails', 'Move email UIDs to an existing Yahoo folder.', {
         type: 'object', properties: { uids: uidInput, folderName: { type: 'string' }, sourceFolder: folder }, required: ['uids', 'folderName']
-    }, (mail, args) => mail.modify({ uids: args.uids, folder: args.sourceFolder, folderName: args.folderName, operation: 'move' }), write)
+    }, (mail, args) => mail.modify({ uids: args.uids, folder: args.sourceFolder, folderName: args.folderName, operation: 'move' }), deleteHint)
 ];
 
 const messageInput = {
@@ -86,7 +87,11 @@ export function availableTools(env = process.env) {
 export function result(value, untrusted = false) {
     const content = [];
     if (untrusted) content.push({ type: 'text', text: UNTRUSTED_NOTICE });
-    content.push({ type: 'text', text: JSON.stringify(value, null, 2) });
+    const json = JSON.stringify(value, null, 2);
+    const boundary = untrusted ? `UNTRUSTED_MAIL_${randomBytes(12).toString('hex')}` : null;
+    content.push({ type: 'text', text: boundary ? `<${boundary}>
+${json}
+</${boundary}>` : json });
     return { content };
 }
 
@@ -110,7 +115,7 @@ export function createMcpServer(mail, env = process.env) {
         const args = request.params.arguments || {};
         if (typeof args !== 'object' || Array.isArray(args)) return { ...result({ error: 'Tool arguments must be an object' }), isError: true };
         try {
-            return result(await definition.handler(mail, args), ['read_email', 'list_emails', 'search_emails', 'get_attachments', 'list_folders'].includes(name));
+            return result(await definition.handler(mail, args), ['read_email', 'list_emails', 'search_emails', 'get_attachments', 'list_folders', 'save_attachments'].includes(name));
         } catch (error) {
             return { ...result({ error: safeError(error, env) }), isError: true };
         }

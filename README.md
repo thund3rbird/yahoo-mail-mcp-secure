@@ -87,6 +87,8 @@ each send yourself.
 
 ## Optional remote SSE mode
 
+.env is read only from this package directory, never the working directory. YAHOO_IMAP_HOST/YAHOO_SMTP_HOST overrides must be official *.mail.yahoo.com hosts.
+
 Remote mode is off by default. It is not needed for local GitHub Copilot.
 It refuses to start without strong OAuth credentials and an HTTPS public
 origin (HTTP is only allowed on loopback).
@@ -96,12 +98,12 @@ TRANSPORT_MODE=sse
 HOST=127.0.0.1
 PORT=3000
 PUBLIC_URL=https://your-host.example
-OAUTH_CLIENT_ID=your-client-id
-OAUTH_CLIENT_SECRET=generate-at-least-32-random-characters
+OAUTH_CLIENT_ID=
+OAUTH_CLIENT_SECRET=
 OAUTH_REDIRECT_URIS=https://your-client.example/callback
 ```
 
-Generate the secret with `openssl rand -hex 32`. For a cloud container set
+Fill in a unique client ID and a secret generated with `openssl rand -hex 32` (placeholder values and secrets under 32 characters are rejected). Set `OAUTH_REDIRECT_URIS` to your client callback; a loopback `http://127.0.0.1/...`, `[::1]` or `localhost` URL also accepts any port (RFC 8252). `OAUTH_ALLOWED_ORIGINS` lists browser origins for CORS; redirect URIs are not added automatically. A non-loopback `HOST` requires an HTTPS `PUBLIC_URL`. For a cloud container set
 `HOST=0.0.0.0` and configure HTTPS at your reverse proxy or hosting provider.
 Only exact, configured redirect URLs are accepted. Authorization-code flow
 requires S256 PKCE and owner approval: the browser prompts for `owner` and
@@ -111,7 +113,7 @@ Trusted integrations can use the `client_credentials` grant with the static
 client ID and secret. Tokens and codes expire and are stored only in process
 memory; restarting the server invalidates them. The service is single-instance.
 
-The legacy endpoints are `GET /mcp/sse` and `POST /mcp/message?sessionId=...`.
+The Streamable HTTP endpoint is `/mcp` (POST, GET, DELETE). The legacy endpoints are `GET /mcp/sse` and `POST /mcp/message?sessionId=...`.
 Each SSE session has its own MCP server and is bound to its bearer token; a
 missing or unknown session never falls back to another connection. The
 `/health` endpoint does not expose credentials. The current MCP SDK is pinned

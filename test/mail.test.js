@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
@@ -116,12 +116,76 @@ test('attachment metadata and saving use raw MIME bytes and prevent path travers
     assert.equal(await readFile(saved.files[0].path, 'utf8'), 'pdf-content');
     assert.equal(saved.files[0].path, path.join(await realpath(output), 'invoice.pdf'));
     await assert.rejects(mail.attachmentFiles([path.join(root, 'outside')]), /inside YAHOO_ATTACHMENT_DIR/);
-    const outside = path.join(root, 'outside');
-    await writeFile(outside, 'outside');
-    await symlink(outside, path.join(output, 'escape'));
-    await assert.rejects(mail.attachmentFiles([path.join(output, 'escape')]), /symlinks/);
     assert.equal(hasAttachments({ childNodes: [{ disposition: 'attachment' }] }), true);
     assert.equal(hasAttachments({ childNodes: [{ disposition: 'inline', dispositionParameters: { filename: 'logo.png' } }] }), true);
+});
+
+test('attachment paths cannot escape through links and work when the directory itself is a link', async t => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'yahoo-mcp-link-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const output = path.join(root, 'attachments');
+    const outside = path.join(root, 'outside');
+    const real = path.join(root, 'real');
+    await Promise.all([mkdir(output), mkdir(outside), mkdir(real)]);
+    await writeFile(path.join(outside, 'secret.txt'), 'outside');
+    await writeFile(path.join(real, 'ok.txt'), 'ok');
+    // 'junction' needs no privileges on Windows and is ignored on POSIX, where it is a normal directory symlink.
+    await symlink(outside, path.join(output, 'escape'), 'junction');
+    const mail = new YahooMail({ env: { ...env, YAHOO_ATTACHMENT_DIR: output } });
+    await assert.rejects(mail.attachmentFiles([path.join(output, 'escape', 'secret.txt')]), /symlinks/);
+    const linked = path.join(root, 'linked');
+    await symlink(real, linked, 'junction');
+    const viaLink = new YahooMail({ env: { ...env, YAHOO_ATTACHMENT_DIR: linked } });
+    for (const input of ['ok.txt', path.join(linked, 'ok.txt'), path.join(real, 'ok.txt')]) {
+        assert.equal((await viaLink.attachmentFiles([input]))[0].filename, 'ok.txt');
+    }
+});
+
+test('save_attachments never overwrites and survives repeated filename collisions', async t => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'yahoo-mcp-save-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const mail = new YahooMail({ env: { ...env, YAHOO_ATTACHMENT_DIR: root }, clientFactory: () => fakeClient([message(1, multipart)]) });
+    const paths = new Set();
+    for (let index = 0; index < 4; index++) paths.add((await mail.saveAttachments({ uids: [1] })).files[0].path);
+    assert.equal(paths.size, 4);
+});
+
+test('Yahoo host and port overrides are restricted and late IMAP errors are handled', async () => {
+    for (const bad of [{ YAHOO_IMAP_HOST: 'evil.example' }, { YAHOO_IMAP_HOST: 'imap.mail.yahoo.com.evil.example' }, { YAHOO_IMAP_PORT: '0' }, { YAHOO_IMAP_PORT: '99999' }]) {
+        await assert.rejects(new YahooMail({ env: { ...env, ...bad }, clientFactory: () => fakeClient() }).listFolders(), /YAHOO_IMAP/);
+    }
+    await assert.rejects(new YahooMail({ env: { ...env, YAHOO_SMTP_HOST: 'evil.example' }, transportFactory: () => ({}) }).sendEmail({ to: 'a@example.test', subject: 's', body: 'b' }), /YAHOO_SMTP_HOST/);
+    let handler;
+    const client = { ...fakeClient(), on: (event, callback) => { if (event === 'error') handler = callback; } };
+    await new YahooMail({ env: { ...env, YAHOO_IMAP_HOST: 'imap2.mail.yahoo.com' }, clientFactory: () => client }).listFolders();
+    assert.equal(typeof handler, 'function');
+});
+
+test('input validation: IMAP SEARCH refusal, ISO dates, recipients, and self-moves', async () => {
+    const refusing = fakeClient();
+    refusing.search = async () => false;
+    await assert.rejects(new YahooMail({ env, clientFactory: () => refusing }).listEmails(), /SEARCH/);
+    for (const value of ['August 3 2026', '2026-08-03 10:00', '2026-08-03T10:00', '1']) assert.throws(() => searchCriteria({ dateFrom: value }), /dateFrom/);
+    assert.doesNotThrow(() => searchCriteria({ dateFrom: '2026-08-03T10:00:00Z', dateTo: '2026-08-04T10:00+10:00' }));
+    const mail = new YahooMail({ env, clientFactory: () => fakeClient() });
+    await assert.rejects(mail.compose({ to: { 0: 'a@example.test' }, subject: 's', body: 'b' }), /to must be/);
+    await assert.rejects(mail.compose({ to: ['  '], subject: 's', body: 'b' }), /empty/);
+    await assert.rejects(mail.compose({ to: 'a@example.test', body: 'b' }), /subject and body/);
+    await assert.rejects(mail.compose({ to: 'a@example.test', subject: 's' }), /subject and body/);
+    assert.equal((await mail.compose({ to: 'a@example.test' }, true)).subject, '');
+    await assert.rejects(mail.modify({ uids: [1], folder: 'INBOX', folderName: 'INBOX', operation: 'move' }), /already in/);
+    const failing = fakeClient();
+    failing.messageMove = async () => { throw new Error('nope'); };
+    await assert.rejects(new YahooMail({ env, clientFactory: () => failing }).modify({ uids: [1, 2], folderName: 'Other', operation: 'move' }), /UID 1: nope; UID 2: nope/);
+});
+
+test('attachment detection and image-free reading', async () => {
+    assert.equal(hasAttachments({ type: 'multipart/mixed', childNodes: [{ type: 'text/plain' }, { type: 'application/pdf' }] }), true);
+    assert.equal(hasAttachments({ type: 'multipart/mixed', childNodes: [{ type: 'text/plain', parameters: { name: 'a.txt' } }] }), true);
+    assert.equal(hasAttachments({ type: 'multipart/alternative', childNodes: [{ type: 'text/plain' }, { type: 'text/html' }] }), false);
+    const source = Buffer.from('From: a@example.test\r\nSubject: s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=x\r\n\r\n--x\r\nContent-Type: text/html\r\n\r\n<img src="cid:logo">\r\n--x\r\nContent-Type: image/png\r\nContent-ID: <logo>\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n--x--\r\n');
+    const read = await new YahooMail({ env, clientFactory: () => fakeClient([message(1, source)]) }).readEmails({ uids: [1] });
+    assert.doesNotMatch(read.emails[0].content, /data:/);
 });
 
 test('drafts preserve incomplete fields and Bcc and are appended to the special draft folder', async () => {
