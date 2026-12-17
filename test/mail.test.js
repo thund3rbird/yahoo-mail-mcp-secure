@@ -218,6 +218,27 @@ test('SMTP sends with TLS and reports accepted and rejected recipients', async (
     await assert.rejects(mail.sendEmail({ subject: 'hello', body: 'body' }), /recipient/);
 });
 
+test('listEmails uses one sequence-range FETCH when the mailbox size is known, and no UIDONLY mode', async () => {
+    const client = fakeClient();
+    client.mailbox = { exists: 5 };
+    const ranges = [];
+    client.fetchAll = async range => { ranges.push(range); return [summary(3), summary(4), summary(5)].map(item => ({ ...item, bodyStructure: { type: 'text/plain' } })); };
+    let options;
+    const mail = new YahooMail({ env, clientFactory: opts => { options = opts; return client; } });
+    const page = await mail.listEmails({ count: 3 });
+    assert.equal(options.uidOnly, false);
+    assert.deepEqual(ranges, ['3:5']);
+    assert.deepEqual(page.emails.map(item => item.uid), [5, 4, 3]);
+    assert.equal(page.totalCount, 5);
+    assert.equal(page.hasMore, true);
+    assert.equal(client.calls.search.length, 0);
+    assert.equal((await mail.listEmails({ count: 3, offset: 3 })).emails.length, 3);
+    assert.deepEqual(ranges.at(-1), '1:2');
+    assert.equal((await mail.listEmails({ offset: 5 })).emails.length, 0);
+    client.mailbox.exists = 0;
+    assert.deepEqual((await mail.listEmails()).emails, []);
+});
+
 const oauthEnv = { YAHOO_EMAIL: 'owner@example.test', YAHOO_OAUTH_CLIENT_ID: 'test-client', YAHOO_OAUTH_REFRESH_TOKEN: 'refresh-1' };
 const tokenFetch = (calls, replies) => async (url, init) => {
     calls.push({ url, body: new URLSearchParams(init.body) });

@@ -211,7 +211,7 @@ export class YahooMail {
             host: yahooHost(this.env.YAHOO_IMAP_HOST, 'imap.mail.yahoo.com', 'YAHOO_IMAP_HOST'),
             port: portValue(this.env.YAHOO_IMAP_PORT, 993, 'YAHOO_IMAP_PORT'),
             secure: true,
-            uidOnly: 'auto',
+            uidOnly: false,
             auth: accessToken ? { user: this.env.YAHOO_EMAIL, accessToken } : { user: this.env.YAHOO_EMAIL, pass: this.env.YAHOO_APP_PASSWORD },
             logger: false,
             emitLogs: false,
@@ -295,6 +295,13 @@ export class YahooMail {
     async listEmails({ count = 10, offset = 0, folder = 'INBOX' } = {}) {
         ({ count, offset } = validatePage(count, offset));
         return this.withMailbox(folder, true, async client => {
+            const total = client.mailbox?.exists;
+            if (Number.isInteger(total)) {
+                // One sequence-range FETCH avoids paging a huge UID SEARCH on large mailboxes.
+                const end = total - offset;
+                const emails = total === 0 || offset >= total ? [] : (await client.fetchAll(`${Math.max(1, end - count + 1)}:${end}`, SUMMARY_QUERY)).map(message => summary(message, folder)).sort((a, b) => b.uid - a.uid);
+                return { emails, totalCount: total, offset, limit: count, hasMore: offset + count < total, folder };
+            }
             const page = pageUIDs(await this.search(client, { all: true }), count, offset);
             return { emails: await this.summaries(client, page.uids, folder), totalCount: page.total, offset, limit: count, hasMore: page.hasMore, folder };
         });
